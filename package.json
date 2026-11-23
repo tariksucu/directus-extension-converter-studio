@@ -1,0 +1,81 @@
+{
+  "name": "directus-extension-converter-studio",
+  "version": "1.0.0",
+  "description": "Convert HEIC and RAW photos, videos, documents and audio into JPG, MP4, PDF and MP3 on upload or in Flows.",
+  "icon": "transform",
+  "license": "MIT",
+  "author": "Converter Studio <support@converter.studio> (https://converter.studio)",
+  "homepage": "https://converter.studio/developers",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tariksucu/directus-extension-converter-studio.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tariksucu/directus-extension-converter-studio/issues",
+    "email": "support@converter.studio"
+  },
+  "keywords": [
+    "directus",
+    "directus-extension",
+    "directus-extension-bundle",
+    "directus-custom-bundle",
+    "directus-extension-operation",
+    "directus-extension-hook",
+    "converter-studio",
+    "file-conversion",
+    "heic",
+    "heic-to-jpg",
+    "raw",
+    "video",
+    "mp4",
+    "pdf",
+    "mp3"
+  ],
+  "type": "module",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "directus:extension": {
+    "type": "bundle",
+    "path": {
+      "app": "dist/app.js",
+      "api": "dist/api.js"
+    },
+    "entries": [
+      {
+        "type": "operation",
+        "name": "converter-studio-convert",
+        "source": {
+          "app": "src/operation/app.ts",
+          "api": "src/operation/api.ts"
+        }
+      },
+      {
+        "type": "hook",
+        "name": "converter-studio-uploads",
+        "source": "src/hook/index.ts"
+      }
+    ],
+    "host": "^11.0.0 || ^12.0.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "directus-extension build",
+    "dev": "directus-extension build -w --no-minify",
+    "validate": "directus-extension validate",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@directus/extensions-sdk": "18.1.2",
+    "@directus/types": "19.0.0",
+    "@types/node": "24.19.2",
+    "typescript": "6.0.3",
+    "vitest": "5.1.0"
+  }
+}
