@@ -23,7 +23,7 @@ the Converter Studio API with your account's credits.
   S3, Google Cloud Storage, Azure, Cloudinary, Supabase).
 - A Converter Studio account and an API key: sign up at [converter.studio](https://converter.studio),
   then create a key on the [account page](https://converter.studio/account#api-keys). Free accounts
-  get 13 credits a day; most photos and documents cost 1 credit; audio and video are priced by their length,
+  get 25 credits a day; most photos and documents cost 1 credit; audio and video are priced by their length,
   and video also by its frame size. See [pricing](https://converter.studio/pricing).
 
 ## Installation
