@@ -1,6 +1,6 @@
 {
   "name": "directus-extension-converter-studio",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Convert HEIC and RAW photos, videos, documents and audio into JPG, MP4, PDF and MP3 on upload or in Flows.",
   "icon": "transform",
   "license": "MIT",

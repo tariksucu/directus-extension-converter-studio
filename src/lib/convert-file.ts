@@ -1,8 +1,9 @@
 import { Readable } from 'node:stream';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type { ConversionView, ConverterStudioClient } from './client';
-import { ConverterStudioError, ERROR_TEXT } from './errors';
+import { ConverterStudioError, ERROR_TEXT, asConverterStudioError } from './errors';
 import { formatOf, mimeOf, outputName } from './formats';
+import { NO_PROGRESS, type ConvertProgress } from './queue';
 
 /**
  * Converting a Directus file (or a link) with Converter Studio and saving the result in Directus,
@@ -79,6 +80,14 @@ export interface ConvertRequest {
    * own AI image operation, so a Flow on uploads cannot start itself again.
    */
   emitEvents: boolean;
+  /**
+   * How far an earlier try of this conversion got (the upload hook, after a restart): its
+   * conversion is picked up instead of being started, and paid for, again. Ignored when the file
+   * changed since.
+   */
+  resume?: ConvertProgress | null;
+  /** Told how far the conversion got, so it can be picked up after a restart. */
+  onProgress?: (progress: ConvertProgress) => Promise<void>;
 }
 
 export interface ConvertOutcome {
@@ -140,6 +149,28 @@ async function openAsset(assets: AssetsServiceLike, id: string): Promise<Readabl
 const reason = (cause: unknown) =>
   (cause instanceof Error ? cause.message : String(cause)).slice(0, 300) || 'no reason given';
 
+/** A file's version: a file replaced by another upload has another one. */
+export function versionOf(file: DirectusFile): string {
+  const time = file.uploaded_on ? new Date(file.uploaded_on).getTime() : NaN;
+  return `${Number.isFinite(time) ? time : (file.uploaded_on ?? '')}|${file.filesize ?? ''}`.slice(
+    0,
+    100,
+  );
+}
+
+/** The key that makes starting the conversion of an upload safe to repeat (24 hours). */
+export const idempotencyKeyFor = (uploadId: string) => `directus-upload-${uploadId}`;
+
+/** A conversion as Converter Studio shows it now, or `null` when it no longer has it. */
+async function lookUp(client: ConverterStudioClient, id: string): Promise<ConversionView | null> {
+  try {
+    return await client.get(id);
+  } catch (thrown) {
+    if (asConverterStudioError(thrown).code === 'notFound') return null;
+    throw thrown;
+  }
+}
+
 /** The file's name without its extension, for a new file's title. */
 const titleOf = (name: string) =>
   name
@@ -154,8 +185,13 @@ export async function convertFile(
   request: ConvertRequest,
 ): Promise<ConvertOutcome> {
   let source: DirectusFile | null = null;
-  let started: ConversionView;
+  let started: ConversionView | null = null;
   const deadline = Date.now() + request.timeoutMs;
+  let progress: ConvertProgress = { ...NO_PROGRESS };
+  const save = async (change: Partial<ConvertProgress>) => {
+    progress = { ...progress, ...change };
+    await request.onProgress?.(progress);
+  };
 
   if (request.fileId) {
     source = await readFile(services.files, request.fileId);
@@ -163,23 +199,56 @@ export async function convertFile(
     if (from === request.to) throw new ConverterStudioError('alreadyTarget');
     const size = Number(source.filesize);
     if (!(size > 0)) throw new ConverterStudioError('sourceEmpty');
-    const stream = await openAsset(services.assets, source.id);
-    let upload: { id: string };
-    try {
-      upload = await client.upload({
-        fileName: source.filename_download || `${source.id}${from ? `.${from}` : ''}`,
-        size,
-        stream,
+    const version = versionOf(source);
+    const startUpload = (uploadId: string) =>
+      client.start({
+        uploadId,
+        to: request.to,
+        ...(request.options ? { options: request.options } : {}),
+        maxCredits: request.maxCredits,
+        idempotencyKey: idempotencyKeyFor(uploadId),
       });
-    } finally {
-      stream.destroy();
+
+    // Picked up after a restart: the conversion already started (and paid for), or the upload
+    // that was about to be converted. Work done for a version of the file since replaced is
+    // dropped, with the original kept for it.
+    const earlier = request.resume;
+    if (earlier && earlier.version === version) {
+      progress = { ...earlier };
+      if (earlier.conversionId) started = await lookUp(client, earlier.conversionId);
+      if (!started && earlier.uploadId) {
+        try {
+          // The same key: the conversion started before, if the lost answer was the only trouble.
+          started = await startUpload(earlier.uploadId);
+        } catch (thrown) {
+          const code = asConverterStudioError(thrown).code;
+          if (code !== 'notFound' && code !== 'idempotencyKeyReused') throw thrown;
+          // Converted already (the key may have expired, or the settings changed), or the upload
+          // expired unconverted: then it is uploaded again.
+          started = await lookUp(client, earlier.uploadId);
+        }
+      }
+      if (!started) progress = { ...NO_PROGRESS, original: progress.original };
+    } else if (earlier?.original) {
+      await services.files.deleteOne(earlier.original).catch(() => undefined);
     }
-    started = await client.start({
-      uploadId: upload.id,
-      to: request.to,
-      ...(request.options ? { options: request.options } : {}),
-      maxCredits: request.maxCredits,
-    });
+
+    if (!started) {
+      const stream = await openAsset(services.assets, source.id);
+      let upload: { id: string };
+      try {
+        upload = await client.upload({
+          fileName: source.filename_download || `${source.id}${from ? `.${from}` : ''}`,
+          size,
+          stream,
+        });
+      } finally {
+        stream.destroy();
+      }
+      await save({ version, uploadId: upload.id, conversionId: null });
+      started = await startUpload(upload.id);
+    }
+    if (progress.conversionId !== started.id) await save({ conversionId: started.id });
   } else if (request.url) {
     if (request.result.mode === 'replace')
       throw new ConverterStudioError(
@@ -196,7 +265,19 @@ export async function convertFile(
     throw new ConverterStudioError('invalidOptions', 'Give a Directus file id or a URL.');
   }
 
-  const done = await client.finish(started, Math.max(1000, deadline - Date.now()));
+  let done: ConversionView;
+  try {
+    done = await client.finish(started, Math.max(1000, deadline - Date.now()));
+  } catch (error) {
+    // An original kept by an earlier try is not left behind when nothing will replace the file
+    // (a passing trouble is tried again, with this original).
+    const failure = asConverterStudioError(error);
+    if (progress.original && (failure.kind !== 'transient' || failure.code === 'timeout')) {
+      await services.files.deleteOne(progress.original).catch(() => undefined);
+      await save({ original: null });
+    }
+    throw error;
+  }
   const name = outputName(
     source?.filename_download ?? done.inputName ?? done.outputName ?? 'file',
     request.to,
@@ -207,7 +288,21 @@ export async function convertFile(
   // Replace mode: keep the original first, as a file of its own (no events: it must not be
   // converted again by this extension's upload hook).
   let original: string | null = null;
-  if (source && request.result.mode === 'replace' && request.result.originalsFolder !== false) {
+  // An original kept by an earlier try (stopped by a restart) is used, not kept twice.
+  if (progress.original) {
+    const kept = await services.files
+      .readOne(progress.original, { fields: ['id'] })
+      .catch(() => null);
+    if (kept && request.result.mode === 'replace' && request.result.originalsFolder !== false)
+      original = progress.original;
+    else if (kept) await services.files.deleteOne(progress.original).catch(() => undefined);
+  }
+  if (
+    !original &&
+    source &&
+    request.result.mode === 'replace' &&
+    request.result.originalsFolder !== false
+  ) {
     const stream = await openAsset(services.assets, source.id);
     try {
       original = String(
@@ -232,10 +327,13 @@ export async function convertFile(
         { cause },
       );
     }
+    await save({ original });
   }
 
   const discardOriginal = async () => {
-    if (original) await services.files.deleteOne(original).catch(() => undefined);
+    if (!original) return;
+    await services.files.deleteOne(original).catch(() => undefined);
+    await save({ original: null });
   };
 
   try {

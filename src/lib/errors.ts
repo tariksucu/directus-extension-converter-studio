@@ -34,6 +34,7 @@ export const API_ERROR_CODES = [
   'passwordNeeded',
   'wrongPassword',
   'notFound',
+  'idempotencyKeyReused',
 ] as const;
 
 /** Codes of the extension's own. */
@@ -143,6 +144,7 @@ export const ERROR_TEXT: Record<ErrorCode, string> = {
   passwordNeeded: 'The file is locked with a password.',
   wrongPassword: 'The password does not open the file.',
   notFound: 'Converter Studio no longer has this conversion.',
+  idempotencyKeyReused: 'Converter Studio already started a different conversion for this request.',
   notConfigured: 'No Converter Studio API key is set (CONVERTER_STUDIO_API_KEY).',
   invalidOptions: "The operation's options are not usable.",
   sourceNotFound: 'The Directus file does not exist or cannot be read.',

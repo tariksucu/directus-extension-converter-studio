@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { version } from '../../package.json';
 import { ConverterStudioError, ERROR_TEXT, toErrorCode, type ErrorCode } from './errors';
 
@@ -85,6 +86,13 @@ export interface StartConversion {
   options?: Record<string, unknown>;
   /** Goes ahead on its own up to this many credits; a dearer conversion waits, unconfirmed. */
   maxCredits: number;
+  /**
+   * Makes the request safe to send again (`Idempotency-Key`, kept 24 hours): the same key and
+   * the same request get the conversion the first one started, never a second one or a second
+   * charge. Without it, each call gets a key of its own, so a request sent again after a lost
+   * answer (a retry below) gets the conversion it already started.
+   */
+  idempotencyKey?: string;
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -234,12 +242,18 @@ export class ConverterStudioClient {
 
   /** Starts a conversion of an upload or a link. */
   start(input: StartConversion): Promise<ConversionView> {
-    return this.json<ConversionView>('POST', '/v1/conversions', {
-      ...(input.uploadId ? { uploadId: input.uploadId } : { url: input.url }),
-      to: input.to,
-      ...(input.options && Object.keys(input.options).length ? { options: input.options } : {}),
-      maxCredits: input.maxCredits,
-    });
+    return this.json<ConversionView>(
+      'POST',
+      '/v1/conversions',
+      {
+        ...(input.uploadId ? { uploadId: input.uploadId } : { url: input.url }),
+        to: input.to,
+        ...(input.options && Object.keys(input.options).length ? { options: input.options } : {}),
+        maxCredits: input.maxCredits,
+      },
+      60_000,
+      { 'Idempotency-Key': input.idempotencyKey ?? `directus-${randomUUID()}` },
+    );
   }
 
   /** A conversion's status; with `waitSeconds`, waits on the server until it changes. */
@@ -337,6 +351,7 @@ export class ConverterStudioClient {
     path: string,
     body?: unknown,
     timeoutMs = 60_000,
+    extraHeaders: Record<string, string> = {},
   ): Promise<T> {
     const response = await this.send(
       `${this.apiUrl}${path}`,
@@ -346,6 +361,7 @@ export class ConverterStudioClient {
           Authorization: `Bearer ${this.apiKey}`,
           Accept: 'application/json',
           ...CLIENT_HEADER,
+          ...extraHeaders,
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),

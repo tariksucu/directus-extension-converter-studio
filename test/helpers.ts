@@ -42,6 +42,7 @@ export function fakeApi(options: FakeApiOptions = {}) {
   const requests: RecordedRequest[] = [];
   const uploads = new Map<string, { size: number; received: number; name: string }>();
   const conversions = new Map<string, ConversionView & { polls: number }>();
+  const idempotency = new Map<string, { id: string; fingerprint: string }>();
   const once = new Map(Object.entries(options.once ?? {}).map(([k, v]) => [k, [...v]]));
   const output = options.output ?? new TextEncoder().encode('converted-bytes');
   let next = 0;
@@ -126,7 +127,23 @@ export function fakeApi(options: FakeApiOptions = {}) {
 
     if (method === 'POST' && path === '/v1/conversions') {
       const request = parsed as { uploadId?: string; url?: string; to: string; maxCredits: number };
+      // Idempotency-Key: the same key and request get the first conversion (200), another
+      // request with that key 409; like the API (docs/API.md).
+      const key = headers['idempotency-key'];
+      const fingerprint = JSON.stringify(parsed);
+      const earlier = key ? idempotency.get(key) : undefined;
+      if (earlier) {
+        if (earlier.fingerprint !== fingerprint)
+          return json(409, {
+            error: { code: 'idempotencyKeyReused', message: 'Another request used this key.' },
+          });
+        return json(200, strip(conversions.get(earlier.id)!), { 'idempotent-replayed': 'true' });
+      }
+      // An upload converted once is gone: a second conversion of it is not found.
+      if (request.uploadId && conversions.has(request.uploadId))
+        return json(404, { error: { code: 'notFound', message: 'Not found.' } });
       const id = request.uploadId ?? `link${String(++next).padStart(4, '0')}`;
+      if (key) idempotency.set(key, { id, fingerprint });
       const view: ConversionView & { polls: number } = {
         id,
         status: 'processing',

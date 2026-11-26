@@ -92,6 +92,34 @@ describe('ConverterStudioClient', () => {
     expect(polls[0]!.url).toMatch(/\?wait=\d+$/);
   });
 
+  it('starts a conversion with an Idempotency-Key, so a retry after a lost answer gets the same one', async () => {
+    const api = fakeApi();
+    let lost = 1;
+    // The first answer is lost on the way back (the conversion did start): the client retries.
+    const fetch = async (input: string, init?: RequestInit) => {
+      const response = await api.fetch(input, init);
+      if (init?.method === 'POST' && input.endsWith('/v1/conversions') && lost-- > 0)
+        throw new TypeError('fetch failed');
+      return response;
+    };
+    const c = client(fetch);
+    const first = await c.start({ url: 'https://example.com/a.heic', to: 'jpg', maxCredits: 5 });
+    const posts = api.requests.filter((r) => r.url.endsWith('/v1/conversions'));
+    expect(posts).toHaveLength(2);
+    expect(posts[0]!.headers['idempotency-key']).toMatch(/^directus-[0-9a-f-]{36}$/);
+    expect(posts[1]!.headers['idempotency-key']).toBe(posts[0]!.headers['idempotency-key']);
+    expect(api.conversions.size).toBe(1);
+    expect(first.id).toBe([...api.conversions.keys()][0]);
+    // Another call is another conversion; a given key is sent as it is.
+    await c.start({ url: 'https://example.com/b.heic', to: 'jpg', maxCredits: 5 });
+    await c.start({ uploadId: 'upload9', to: 'jpg', maxCredits: 5, idempotencyKey: 'mine-1' });
+    const keys = api.requests
+      .filter((r) => r.url.endsWith('/v1/conversions'))
+      .map((r) => r.headers['idempotency-key']);
+    expect(new Set(keys).size).toBe(3);
+    expect(keys.at(-1)).toBe('mine-1');
+  });
+
   it('says what a conversion above the credit limit would cost', async () => {
     const api = fakeApi({ credits: 9 });
     const c = client(api.fetch);

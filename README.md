@@ -89,8 +89,15 @@ details and location removed; videos at most 1080p (`height: 1080`, `quality: ba
   gets a Directus notification. When the account is out of credits, automatic conversions pause until
   the credits renew; when the key does not work, for an hour. Busy or unreachable: tried again twice,
   two minutes apart.
-- Conversions run inside the Directus process: a restart during a long video conversion drops it (the
-  file stays as it was uploaded).
+- Uploads waiting to be converted are kept in a small table of Directus's own database,
+  `converter_studio_uploads`, made the first time (one row a file, removed when its conversion ends).
+  A restart of Directus loses none of them: they are converted once it is up again, and a conversion
+  already under way at Converter Studio is picked up where it was, within about two minutes, never
+  started or paid for a second time. Several Directus instances can share the database: each upload
+  is converted by one of them, and the uploads of an instance that stops are taken over.
+- The table is a plain database table, not a Directus collection, so it does not count towards the
+  collections a Directus license allows; the Data Model lists it as not configured, and it can stay
+  so. If the table cannot be made, uploads are converted as before, from memory only.
 
 ## The Flow operation
 
@@ -134,7 +141,8 @@ include `notConfigured`, `invalidOptions`, `sourceNotFound`, `alreadyTarget`, `o
 ## Privacy
 
 The extension sends Converter Studio only the files it converts (with their names and sizes), and
-nothing else about the project. Converter Studio deletes each upload once it is converted and each
+nothing else about the project. The queue table holds, for each upload waiting to be converted, its
+file id, name and uploader's user id, and the row is deleted when the conversion ends. Converter Studio deletes each upload once it is converted and each
 result after six hours. The API key is read from the environment, sent only to the Converter Studio
 API, and never logged or stored in the database. See the [privacy policy](https://converter.studio/privacy)
 and [terms](https://converter.studio/terms).
@@ -147,6 +155,8 @@ npm test               # unit tests, no network
 npm run typecheck
 npm run build          # dist/app.js and dist/api.js
 npm run validate       # the Directus extensions SDK's checks (after the build)
+# The queue table in a real database too (SQLite; PostgreSQL with CONVERTER_STUDIO_TEST_PG_URL):
+CONVERTER_STUDIO_TEST_DB_MODULES=/path/to/a/directus/project/node_modules npm test
 ```
 
 Releases are published to npm by this repository's GitHub Actions workflow
